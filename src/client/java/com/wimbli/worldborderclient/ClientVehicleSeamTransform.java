@@ -10,34 +10,20 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
 
 
-/**
- * Applies only the orientation part of an authoritative MCHeli seam transform.
- *
- * The server remains the sole authority for aircraft/seat/rider positions.  Older
- * WorldBorder Client builds called MCHeli's full wdgWorldBorderMove hook on the
- * client as well as the server, which could race MCHeli's normal entity tracking
- * and leave the local mount graph visually desynchronised.  This class therefore
- * never changes X/Y/Z, seat positions, motion, or mount relationships.
- *
- * MCHeli pilot yaw is client-driven, so a mirrored north/south seam still needs a
- * tiny client correction.  The server sends the explicit yaw delta instead of the
- * client trying to reconstruct it from whatever aircraft yaw happened to arrive
- * first.  For a few ticks we pin only the aircraft yaw, giving MCHeli time to send
- * that corrected yaw back to the server before normal controls resume.
- */
+/** Applies a server seam once to the matching mount. Legacy clients use yaw only. */
 public class ClientVehicleSeamTransform
 {
     private static Pending pending;
 
-    public static void queue(float targetYaw, float yawDelta)
+    public static synchronized void queue(float targetYaw, float yawDelta, int aircraftId, double[] state)
     {
         yawDelta = normalizeYaw(yawDelta);
-        if (Math.abs(yawDelta) < 0.001F)
+        if (state == null && Math.abs(yawDelta) < 0.001F)
             return;
-        pending = new Pending(normalizeYaw(targetYaw), yawDelta, 10, 3);
+        pending = new Pending(normalizeYaw(targetYaw), yawDelta, aircraftId, state);
     }
 
-    public static void clear()
+    public static synchronized void clear()
     {
         pending = null;
     }
@@ -45,7 +31,13 @@ public class ClientVehicleSeamTransform
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event)
     {
-        if (event.phase != TickEvent.Phase.END || pending == null)
+        if (event.phase == TickEvent.Phase.END)
+            applyPending();
+    }
+
+    private static synchronized void applyPending()
+    {
+        if (pending == null)
             return;
 
         Minecraft mc = Minecraft.getMinecraft();
@@ -65,8 +57,35 @@ public class ClientVehicleSeamTransform
             return;
         }
 
+        if (pending.state != null && ((Entity)root).getEntityId() != pending.aircraftId)
+        {
+            pending = null;
+            return;
+        }
+
         try
         {
+            if (pending.state != null)
+            {
+                Method seam = findMethod(root.getClass(), "wdgWorldBorderClientSeam", 3);
+                if (seam != null)
+                {
+                    if (!Boolean.TRUE.equals(seam.invoke(root, pending.state, pending.targetYaw, pending.yawDelta)))
+                    {
+                        if (--pending.retries <= 0)
+                            pending = null;
+                        return;
+                    }
+                    rotateLocalPlayer(player, pending.yawDelta);
+                    pending = null;
+                    return;
+                }
+                if (pending.yawDelta == 0.0F)
+                {
+                    pending = null;
+                    return;
+                }
+            }
             if (!pending.playerRotated)
             {
                 rotateLocalPlayer(player, pending.yawDelta);
@@ -78,10 +97,11 @@ public class ClientVehicleSeamTransform
             if (--pending.holdTicks <= 0)
                 pending = null;
         }
-        catch (Throwable ignored)
+        catch (ReflectiveOperationException | LinkageError ex)
         {
-            if (--pending.retries <= 0)
-                pending = null;
+            // A hook may have moved the aircraft already. Never repeat the yaw delta.
+            pending = null;
+            cpw.mods.fml.common.FMLLog.warning("WorldBorder vehicle correction failed: %s", ex.toString());
         }
     }
 
@@ -109,11 +129,11 @@ public class ClientVehicleSeamTransform
 
     private static boolean isMCHeliAircraft(Object value)
     {
-        return value != null && value.getClass().getName().startsWith("mcheli.") &&
+        return value instanceof Entity && value.getClass().getName().startsWith("mcheli.") &&
             findMethod(value.getClass(), "setRotYaw", 1) != null;
     }
 
-    private static void applyAircraftYaw(Object root, float targetYaw) throws Exception
+    private static void applyAircraftYaw(Object root, float targetYaw) throws ReflectiveOperationException
     {
         Method setYaw = findMethod(root.getClass(), "setRotYaw", 1);
         if (setYaw == null)
@@ -168,16 +188,17 @@ public class ClientVehicleSeamTransform
 
     private static void rotateLocalPlayer(EntityPlayer player, float delta)
     {
-        player.rotationYaw = normalizeYaw(player.rotationYaw + delta);
-        player.prevRotationYaw = normalizeYaw(player.prevRotationYaw + delta);
-        player.rotationYawHead = normalizeYaw(player.rotationYawHead + delta);
-        player.prevRotationYawHead = normalizeYaw(player.prevRotationYawHead + delta);
-        player.renderYawOffset = normalizeYaw(player.renderYawOffset + delta);
-        player.prevRenderYawOffset = normalizeYaw(player.prevRenderYawOffset + delta);
+        player.rotationYaw += delta;
+        player.prevRotationYaw += delta;
+        player.rotationYawHead += delta;
+        player.prevRotationYawHead += delta;
+        player.renderYawOffset += delta;
+        player.prevRenderYawOffset += delta;
     }
 
     private static float normalizeYaw(float yaw)
     {
+        yaw %= 360.0F;
         while (yaw <= -180.0F)
             yaw += 360.0F;
         while (yaw > 180.0F)
@@ -189,16 +210,18 @@ public class ClientVehicleSeamTransform
     {
         final float targetYaw;
         final float yawDelta;
-        int retries;
-        int holdTicks;
+        final int aircraftId;
+        final double[] state;
+        int retries = 10;
+        int holdTicks = 3;
         boolean playerRotated;
 
-        Pending(float targetYaw, float yawDelta, int retries, int holdTicks)
+        Pending(float targetYaw, float yawDelta, int aircraftId, double[] state)
         {
             this.targetYaw = targetYaw;
             this.yawDelta = yawDelta;
-            this.retries = retries;
-            this.holdTicks = holdTicks;
+            this.aircraftId = aircraftId;
+            this.state = state;
         }
     }
 }

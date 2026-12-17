@@ -7,6 +7,11 @@ import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL32;
+import org.lwjgl.opengl.GLContext;
+import org.lwjgl.opengl.EXTFramebufferObject;
 
 
 /**
@@ -17,6 +22,8 @@ public class ModernBorderRenderer
 {
     private static final ResourceLocation BORDER_TEXTURE =
         new ResourceLocation(WorldBorderClientMod.MODID, "textures/misc/border.png");
+
+    private static int filteredTexture = -1;
 
     @SubscribeEvent
     public void onRenderWorldLast(RenderWorldLastEvent event)
@@ -38,8 +45,7 @@ public class ModernBorderRenderer
         double camY = camera.lastTickPosY + (camera.posY - camera.lastTickPosY) * partial;
         double camZ = camera.lastTickPosZ + (camera.posZ - camera.lastTickPosZ) * partial;
 
-        int clientRange = Math.max(16, mc.gameSettings.renderDistanceChunks * 16);
-        double range = Math.max(16.0D, Math.min((double)state.renderDistance, (double)clientRange));
+        double range = ClientBorderVisibility.renderRange(partial);
 
         boolean nearMinX = Math.abs(camX - state.minX) <= range;
         boolean nearMaxX = Math.abs(camX - state.maxX) <= range;
@@ -53,36 +59,85 @@ public class ModernBorderRenderer
         double scroll = (double)(Minecraft.getSystemTime() % 3000L) / 3000.0D;
 
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT |
-            GL11.GL_POLYGON_BIT | GL11.GL_TEXTURE_BIT);
+            GL11.GL_POLYGON_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_CURRENT_BIT);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
         mc.getTextureManager().bindTexture(BORDER_TEXTURE);
+        filterTexture();
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_REPEAT);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_REPEAT);
         GL11.glPushMatrix();
-        GL11.glTranslated(-camX, -camY, -camZ);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
-        GL11.glDepthMask(false);
-        GL11.glDisable(GL11.GL_CULL_FACE);
-        GL11.glDisable(GL11.GL_LIGHTING);
-        GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
-        GL11.glPolygonOffset(-3.0F, -3.0F);
+        // Tessellator applies translation before converting vertices to floats, retaining
+        // precision at the multi-million-block coordinates used by Earth maps.
+        Tessellator.instance.setTranslation(-camX, -camY, -camZ);
+        boolean dhDepth = false;
+        try
+        {
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            // Native opaque geometry uses Minecraft's depth buffer. DH terrain is
+            // checked separately against an opaque-only snapshot in the border shader.
+            GL11.glEnable(GL11.GL_DEPTH_TEST);
+            if (GLContext.getCapabilities().OpenGL32 || GLContext.getCapabilities().GL_ARB_depth_clamp)
+            {
+                // Keep the warning visible beyond the vanilla terrain far plane. Far
+                // fragments get explicit shader depth just below clear depth; nearer
+                // terrain still wins, with DH checked in its own unclamped depth space.
+                GL11.glEnable(GL32.GL_DEPTH_CLAMP);
 
-        if (nearMinX)
-            drawXWall(state.minX, camZ, state.minZ, state.maxZ, yBottom, yTop, range,
-                state.xPassable, alphaForDistance(Math.abs(camX - state.minX), range), scroll);
-        if (nearMaxX)
-            drawXWall(state.maxX, camZ, state.minZ, state.maxZ, yBottom, yTop, range,
-                state.xPassable, alphaForDistance(Math.abs(camX - state.maxX), range), scroll);
-        if (nearMinZ)
-            drawZWall(state.minZ, camX, state.minX, state.maxX, yBottom, yTop, range,
-                state.zPassable, alphaForDistance(Math.abs(camZ - state.minZ), range), scroll);
-        if (nearMaxZ)
-            drawZWall(state.maxZ, camX, state.minX, state.maxX, yBottom, yTop, range,
-                state.zPassable, alphaForDistance(Math.abs(camZ - state.maxZ), range), scroll);
+            }
+            GL11.glDepthFunc(GL11.GL_LESS);
+            GL11.glDisable(GL11.GL_ALPHA_TEST);
+            GL11.glDisable(GL11.GL_FOG);
+            GL11.glDepthMask(false);
+            GL11.glDisable(GL11.GL_CULL_FACE);
+            GL11.glDisable(GL11.GL_LIGHTING);
+            // Push coincident fragments away from the camera so block faces win
+            // consistently instead of alternating as the camera moves.
+            GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
+            GL11.glPolygonOffset(1.0F, 1.0F);
+            dhDepth = DistantTerrainDepth.begin();
+            // The shader owns the bias when available. Keep polygon offset only
+            // for the old-OpenGL fallback so drivers do not apply the bias twice.
+            if (dhDepth) GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
 
-        GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
-        GL11.glPopMatrix();
-        GL11.glPopAttrib();
+            if (nearMinX)
+                drawXWall(state.minX, camZ, state.minZ, state.maxZ, yBottom, yTop, range,
+                    state.xPassable, alphaForDistance(Math.abs(camX - state.minX), range), scroll);
+            if (nearMaxX)
+                drawXWall(state.maxX, camZ, state.minZ, state.maxZ, yBottom, yTop, range,
+                    state.xPassable, alphaForDistance(Math.abs(camX - state.maxX), range), scroll);
+            if (nearMinZ)
+                drawZWall(state.minZ, camX, state.minX, state.maxX, yBottom, yTop, range,
+                    state.zPassable, alphaForDistance(Math.abs(camZ - state.minZ), range), scroll);
+            if (nearMaxZ)
+                drawZWall(state.maxZ, camX, state.minX, state.maxX, yBottom, yTop, range,
+                    state.zPassable, alphaForDistance(Math.abs(camZ - state.maxZ), range), scroll);
+
+        }
+        finally
+        {
+            if (dhDepth) DistantTerrainDepth.end();
+            Tessellator.instance.setTranslation(0.0D, 0.0D, 0.0D);
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
+        }
+    }
+
+    private static void filterTexture()
+    {
+        int texture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        if (texture != filteredTexture)
+        {
+            // Minification otherwise makes fine diagonal stripes shimmer while moving.
+            if (GLContext.getCapabilities().OpenGL30)
+                GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
+            else if (GLContext.getCapabilities().GL_EXT_framebuffer_object)
+                EXTFramebufferObject.glGenerateMipmapEXT(GL11.GL_TEXTURE_2D);
+            else return;
+            filteredTexture = texture;
+        }
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR_MIPMAP_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
     }
 
     private static void drawXWall(double x, double centreZ, double minZ, double maxZ,
@@ -99,7 +154,7 @@ public class ModernBorderRenderer
         setTint(passable, alpha);
         double u0 = wrappedTextureAnchor(start) + scroll;
         double u1 = u0 + (end - start) * 0.5D;
-        double v0 = wrappedTextureAnchor(yBottom) + scroll;
+        double v0 = wrappedTextureAnchor(-yTop);
         double v1 = v0 + (yTop - yBottom) * 0.5D;
 
         Tessellator tess = Tessellator.instance;
@@ -125,7 +180,7 @@ public class ModernBorderRenderer
         setTint(passable, alpha);
         double u0 = wrappedTextureAnchor(start) + scroll;
         double u1 = u0 + (end - start) * 0.5D;
-        double v0 = wrappedTextureAnchor(yBottom) + scroll;
+        double v0 = wrappedTextureAnchor(-yTop);
         double v1 = v0 + (yTop - yBottom) * 0.5D;
 
         Tessellator tess = Tessellator.instance;
@@ -157,9 +212,9 @@ public class ModernBorderRenderer
 
     private static float alphaForDistance(double distance, double range)
     {
-        double proximity = 1.0D - Math.min(1.0D, Math.max(0.0D, distance / range));
-        // More legible from fast aircraft than vanilla's fourth-power fade while still
-        // fading completely out at the configured render distance.
-        return (float)(0.82D * proximity * proximity);
+        // Keep the wall legible at distance; only fade across the outer two chunks.
+        double fadeWidth = Math.min(32.0D, range);
+        double fade = Math.min(1.0D, Math.max(0.0D, (range - distance) / fadeWidth));
+        return (float)(0.72D * fade * fade * (3.0D - 2.0D * fade));
     }
 }

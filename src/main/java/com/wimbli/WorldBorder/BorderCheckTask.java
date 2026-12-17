@@ -117,13 +117,13 @@ public class BorderCheckTask implements Runnable
 		{
 			Vector velocity = transformVelocity(modSnapshot.getVelocity(), border, loc, transform);
 			float yawDelta = BorderMath.normalizeYaw(newLoc.getYaw() - modSnapshot.getLocation().getYaw());
-			preloadDestination(world, newLoc);
+			preloadDestination(world, newLoc, modVehicle.isAirVehicle());
 			newLoc = ensureAirVehicleClearance(world, newLoc, modVehicle, transform, border, velocity);
 			if (modVehicle.move(newLoc, velocity))
 			{
 				boolean refreshedChunks = modVehicle.refreshChunkRegistration();
-				BorderClientSync.sendVehicleOrientationToRiders(modVehicle, newLoc.getYaw(), yawDelta);
-				scheduleVehiclePostWrapStabilization(modVehicle, newLoc.getYaw(), Math.abs(yawDelta) > 0.001F);
+				BorderClientSync.sendVehicleTransformToRiders(modVehicle, modSnapshot.aircraftId, newLoc, velocity, yawDelta);
+				scheduleVehiclePostWrapStabilization(modVehicle, newLoc.getYaw(), modSnapshot.aircraftId < 0 && Math.abs(yawDelta) > 0.001F);
 				if (Config.Debug())
 				{
 					Config.logWarn("Wrapped supported mod vehicle \"" + modVehicle.describe() + "\" without dismounting its rider.");
@@ -158,7 +158,7 @@ public class BorderCheckTask implements Runnable
 				if (Config.Debug())
 					Config.logWarn("Player was riding a \"" + ride.toString() + "\".");
 
-				preloadDestination(world, rideLoc);
+				preloadDestination(world, rideLoc, false);
 				if (ride instanceof Boat)
 				{
 					// old 1.7 clients commonly desync boats after direct teleport, retain the proven workaround
@@ -470,11 +470,12 @@ public class BorderCheckTask implements Runnable
 		return ticks;
 	}
 
-	private static void preloadDestination(World world, Location destination)
+	private static void preloadDestination(World world, Location destination, boolean aircraft)
 	{
 		int chunkX = CoordXZ.blockToChunk(Location.locToBlock(destination.getX()));
 		int chunkZ = CoordXZ.blockToChunk(Location.locToBlock(destination.getZ()));
-		int radius = Config.VehiclePreloadRadiusChunks();
+		// Forge checks a 32-block neighbourhood before ticking an unforced aircraft.
+		int radius = aircraft ? 2 : Config.VehiclePreloadRadiusChunks();
 		for (int x = chunkX - radius; x <= chunkX + radius; x++)
 		{
 			for (int z = chunkZ - radius; z <= chunkZ + radius; z++)

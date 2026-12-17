@@ -8,6 +8,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.util.Vector;
 import org.bukkit.entity.Player;
 
 
@@ -107,42 +109,57 @@ public final class BorderClientSync
 				Config.logWarn("Unable to sync WorldBorder Client state to " + player.getName() + ": " + ex.getClass().getSimpleName());
 		}
 	}
-	public static void sendVehicleOrientationToRiders(ModVehicleSupport.VehicleContext vehicle, float targetYaw, float yawDelta)
+	public static void sendVehicleTransformToRiders(ModVehicleSupport.VehicleContext vehicle, int aircraftId, Location target, Vector velocity, float yawDelta)
 	{
 		if (vehicle == null || !vehicle.isMCHeliVehicle())
 			return;
 
 		yawDelta = BorderMath.normalizeYaw(yawDelta);
-		if (Math.abs(yawDelta) < 0.001F)
+		if (aircraftId < 0 && Math.abs(yawDelta) < 0.001F)
 			return;
 
 		for (Player candidate : Bukkit.getServer().getOnlinePlayers())
 		{
 			ModVehicleSupport.VehicleContext context = ModVehicleSupport.inspect(candidate);
 			if (context != null && vehicle.sameRoot(context))
-				sendVehicleOrientation(candidate, targetYaw, yawDelta);
+				sendVehicleTransform(candidate, aircraftId, target, velocity, yawDelta);
 		}
 	}
 
-	private static void sendVehicleOrientation(Player player, float targetYaw, float yawDelta)
+	private static void sendVehicleTransform(Player player, int aircraftId, Location target, Vector velocity, float yawDelta)
 	{
 		if (player == null || !player.isOnline())
 			return;
 		try
 		{
-			ByteArrayOutputStream raw = new ByteArrayOutputStream(16);
-			DataOutputStream out = new DataOutputStream(raw);
-			out.writeByte(VEHICLE_TRANSFORM_PROTOCOL_VERSION);
-			out.writeFloat(targetYaw);
-			out.writeFloat(yawDelta);
-			out.flush();
-			player.sendPluginMessage(WorldBorder.plugin, CHANNEL, raw.toByteArray());
+			player.sendPluginMessage(WorldBorder.plugin, CHANNEL, encodeVehicleTransform(aircraftId, target, velocity, yawDelta));
 		}
 		catch (Throwable ex)
 		{
 			if (Config.Debug())
-				Config.logWarn("Unable to sync supported vehicle seam orientation to " + player.getName() + ": " + ex.getClass().getSimpleName());
+				Config.logWarn("Unable to sync supported vehicle seam transform to " + player.getName() + ": " + ex.getClass().getSimpleName());
 		}
 	}
 
+	static byte[] encodeVehicleTransform(int aircraftId, Location target, Vector velocity, float yawDelta) throws java.io.IOException
+	{
+		ByteArrayOutputStream raw = new ByteArrayOutputStream(64);
+		DataOutputStream out = new DataOutputStream(raw);
+		out.writeByte(VEHICLE_TRANSFORM_PROTOCOL_VERSION);
+		out.writeFloat(target.getYaw());
+		out.writeFloat(yawDelta);
+		// Older v3 clients read just the two yaw floats.
+		if (aircraftId >= 0)
+		{
+			out.writeInt(aircraftId);
+			out.writeDouble(target.getX());
+			out.writeDouble(target.getY());
+			out.writeDouble(target.getZ());
+			out.writeDouble(velocity.getX());
+			out.writeDouble(velocity.getY());
+			out.writeDouble(velocity.getZ());
+		}
+		out.flush();
+		return raw.toByteArray();
+	}
 }

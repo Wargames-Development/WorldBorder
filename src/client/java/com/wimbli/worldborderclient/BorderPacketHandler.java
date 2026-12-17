@@ -69,6 +69,24 @@ public class BorderPacketHandler
 
         float targetYaw = buf.readFloat();
         float yawDelta = buf.readFloat();
-        ClientVehicleSeamTransform.queue(targetYaw, yawDelta);
+        if (!Float.isFinite(targetYaw) || !Float.isFinite(yawDelta))
+            return;
+
+        int aircraftId = -1;
+        double[] state = null;
+        if (buf.isReadable())
+        {
+            if (buf.readableBytes() != 52)
+                return;
+            aircraftId = buf.readInt();
+            state = new double[6];
+            for (int i = 0; i < state.length; ++i)
+            {
+                state[i] = buf.readDouble();
+                if (!Double.isFinite(state[i]))
+                    return;
+            }
+        }
+        ClientVehicleSeamTransform.queue(targetYaw, yawDelta, aircraftId, state);
     }
 }

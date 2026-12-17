@@ -61,7 +61,7 @@ public class Config
 	private static double vehicleAirWrapLookaheadSeconds = 10.0D;
 	private static int vehicleAirWrapLookaheadMaxBlocks = 1024;
 	private static boolean clientBorderRendererEnabled = true;
-	private static int clientBorderRenderDistance = 128;
+	private static int clientBorderRenderDistance = 160;
 	private static boolean trackProjectilesAtBorder = true;
 	private static boolean killPlayer = false;
 	private static boolean denyEnderpearl = false;
@@ -655,7 +655,7 @@ public class Config
 		vehicleAirWrapLookaheadSeconds = Math.max(0.0D, Math.min(30.0D, cfg.getDouble("vehicle-air-wrap-lookahead-seconds", 10.0D)));
 		vehicleAirWrapLookaheadMaxBlocks = Math.max(0, Math.min(4096, cfg.getInt("vehicle-air-wrap-lookahead-max-blocks", 1024)));
 		clientBorderRendererEnabled = cfg.getBoolean("client-border-renderer-enabled", true);
-		clientBorderRenderDistance = Math.max(16, Math.min(512, cfg.getInt("client-border-render-distance", 128)));
+		clientBorderRenderDistance = Math.max(16, Math.min(512, cfg.getInt("client-border-render-distance", 160)));
 		trackProjectilesAtBorder = cfg.getBoolean("track-projectiles-at-border", true);
 		dynmapEnable = cfg.getBoolean("dynmap-border-enabled", true);
 		dynmapMessage = cfg.getString("dynmap-border-message", "The border of the world.");

@@ -389,7 +389,8 @@ public final class ModVehicleSupport
 				double[] values = (double[])raw;
 				if (values.length < 8)
 					return null;
-				return new VehicleSnapshot(new Location(world, values[0], values[1], values[2], (float)values[3], (float)values[4]), new Vector(values[5], values[6], values[7]));
+				return new VehicleSnapshot(new Location(world, values[0], values[1], values[2], (float)values[3], (float)values[4]), new Vector(values[5], values[6], values[7]),
+					isAirVehicle() && values.length >= 9 ? (int)values[8] : -1);
 			}
 			catch (Throwable ignored)
 			{
@@ -422,10 +423,13 @@ public final class ModVehicleSupport
 		private final Location location;
 		private final Vector velocity;
 
-		public VehicleSnapshot(Location location, Vector velocity)
+		final int aircraftId;
+
+		public VehicleSnapshot(Location location, Vector velocity, int aircraftId)
 		{
 			this.location = location;
 			this.velocity = velocity;
+			this.aircraftId = aircraftId;
 		}
 
 		public Location getLocation()

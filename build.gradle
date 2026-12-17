@@ -10,6 +10,11 @@ buildscript {
 
 apply plugin: 'forge'
 
+// Public API only: available for compilation, never bundled or required at runtime.
+dependencies {
+    compileOnly files('libs/DistantHorizonsApi-7.2.0.jar')
+}
+
 if (JavaVersion.current() != JavaVersion.VERSION_1_8) {
     throw new GradleException(
         'WorldBorder Client must be built with a Java 8 JDK. Current Gradle JVM: ' +
