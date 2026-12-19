@@ -117,11 +117,13 @@ public class BorderCheckTask implements Runnable
 		{
 			Vector velocity = transformVelocity(modSnapshot.getVelocity(), border, loc, transform);
 			float yawDelta = BorderMath.normalizeYaw(newLoc.getYaw() - modSnapshot.getLocation().getYaw());
-			preloadDestination(world, newLoc, modVehicle.isAirVehicle());
+			preloadDestination(world, newLoc, modVehicle.isMCHeliVehicle());
 			newLoc = ensureAirVehicleClearance(world, newLoc, modVehicle, transform, border, velocity);
 			if (modVehicle.move(newLoc, velocity))
 			{
-				boolean refreshedChunks = modVehicle.refreshChunkRegistration();
+				boolean refreshedChunks = modVehicle.refreshChunkRegistration(true);
+				if (modVehicle.isMCHeliVehicle() && !refreshedChunks)
+					Config.logWarn("Incomplete MCHeli crossing for " + modVehicle.describe() + ": " + modVehicle.getLastChunkRefreshDetail());
 				BorderClientSync.sendVehicleTransformToRiders(modVehicle, modSnapshot.aircraftId, newLoc, velocity, yawDelta);
 				scheduleVehiclePostWrapStabilization(modVehicle, newLoc.getYaw(), modSnapshot.aircraftId < 0 && Math.abs(yawDelta) > 0.001F);
 				if (Config.Debug())
@@ -470,12 +472,12 @@ public class BorderCheckTask implements Runnable
 		return ticks;
 	}
 
-	private static void preloadDestination(World world, Location destination, boolean aircraft)
+	private static void preloadDestination(World world, Location destination, boolean mchVehicle)
 	{
 		int chunkX = CoordXZ.blockToChunk(Location.locToBlock(destination.getX()));
 		int chunkZ = CoordXZ.blockToChunk(Location.locToBlock(destination.getZ()));
-		// Forge checks a 32-block neighbourhood before ticking an unforced aircraft.
-		int radius = aircraft ? 2 : Config.VehiclePreloadRadiusChunks();
+		// Forge checks a 32-block neighbourhood before ticking an unforced vehicle.
+		int radius = mchVehicle ? 2 : Config.VehiclePreloadRadiusChunks();
 		for (int x = chunkX - radius; x <= chunkX + radius; x++)
 		{
 			for (int z = chunkZ - radius; z <= chunkZ + radius; z++)
@@ -500,7 +502,7 @@ public class BorderCheckTask implements Runnable
 			@Override
 			public void run()
 			{
-				boolean refreshed = vehicle.refreshChunkRegistration();
+				boolean refreshed = vehicle.refreshChunkRegistration(false);
 				if (reassertYaw)
 					vehicle.setYawOnly(targetYaw);
 				if (Config.Debug())

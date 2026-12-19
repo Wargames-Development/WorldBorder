@@ -14,17 +14,20 @@ import net.minecraft.entity.player.EntityPlayer;
 public class ClientVehicleSeamTransform
 {
     private static Pending pending;
+    private static ClientMountRegistration registration;
 
     public static synchronized void queue(float targetYaw, float yawDelta, int aircraftId, double[] state)
     {
         yawDelta = normalizeYaw(yawDelta);
         if (state == null && Math.abs(yawDelta) < 0.001F)
             return;
+        registration = null;
         pending = new Pending(normalizeYaw(targetYaw), yawDelta, aircraftId, state);
     }
 
     public static synchronized void clear()
     {
+        registration = null;
         pending = null;
     }
 
@@ -37,23 +40,28 @@ public class ClientVehicleSeamTransform
 
     private static synchronized void applyPending()
     {
-        if (pending == null)
+        if (pending == null && registration == null)
             return;
 
         Minecraft mc = Minecraft.getMinecraft();
         EntityPlayer player = mc == null ? null : mc.thePlayer;
+        if (registration != null)
+        {
+            if (!registration.tick(player))
+                registration = null;
+            if (pending == null)
+                return;
+        }
         if (player == null || player.ridingEntity == null)
         {
-            if (--pending.retries <= 0)
-                pending = null;
+            retry();
             return;
         }
 
         Object root = resolveRoot(player.ridingEntity);
         if (root == null)
         {
-            if (--pending.retries <= 0)
-                pending = null;
+            retry();
             return;
         }
 
@@ -70,10 +78,40 @@ public class ClientVehicleSeamTransform
                 Method seam = findMethod(root.getClass(), "wdgWorldBorderClientSeam", 3);
                 if (seam != null)
                 {
-                    if (!Boolean.TRUE.equals(seam.invoke(root, pending.state, pending.targetYaw, pending.yawDelta)))
+                    Entity aircraft = (Entity)root;
+                    if (aircraft.isDead || player.worldObj != aircraft.worldObj ||
+                        player.worldObj.getEntityByID(pending.aircraftId) != aircraft ||
+                        player.ridingEntity.riddenByEntity != player)
                     {
-                        if (--pending.retries <= 0)
-                            pending = null;
+                        retry();
+                        return;
+                    }
+                    if (player.ridingEntity == aircraft && pending.pilotYaw == null)
+                        pending.pilotYaw = replacedPilotYaw(aircraft);
+                    float originalYaw = aircraft.rotationYaw;
+                    if (pending.pilotYaw != null && player.ridingEntity == aircraft)
+                        aircraft.rotationYaw = pending.pilotYaw;
+                    boolean applied = false;
+                    try
+                    {
+                        applied = Boolean.TRUE.equals(seam.invoke(aircraft, pending.state, pending.targetYaw, pending.yawDelta));
+                    }
+                    finally
+                    {
+                        if (!applied)
+                            aircraft.rotationYaw = originalYaw;
+                    }
+                    // A fresh spawn may need to tick before its seat data is ready.
+                    // Protect it from deferred removal even while the hook retries.
+                    if (registration == null)
+                    {
+                        registration = new ClientMountRegistration(player, aircraft);
+                        if (!registration.tick(player))
+                            registration = null;
+                    }
+                    if (!applied)
+                    {
+                        retry();
                         return;
                     }
                     rotateLocalPlayer(player, pending.yawDelta);
@@ -103,6 +141,31 @@ public class ClientVehicleSeamTransform
             pending = null;
             cpw.mods.fml.common.FMLLog.warning("WorldBorder vehicle correction failed: %s", ex.toString());
         }
+    }
+
+    private static void retry()
+    {
+        if (--pending.retries <= 0)
+        {
+            cpw.mods.fml.common.FMLLog.warning("WorldBorder crossing expired waiting for mount %d", pending.aircraftId);
+            pending = null;
+        }
+    }
+
+    static Float replacedPilotYaw(Entity aircraft)
+    {
+        // A freshly spawned copy already has the server's post-crossing yaw.
+        // MCHELI adds the polar turn to the pilot's local heading, so carry the
+        // old copy's last steering input through the hook exactly once.
+        for (Object entry : aircraft.worldObj.loadedEntityList)
+        {
+            if (entry == aircraft || entry.getClass() != aircraft.getClass())
+                continue;
+            Entity previous = (Entity)entry;
+            if (previous.isDead && previous.getEntityId() == aircraft.getEntityId())
+                return previous.rotationYaw;
+        }
+        return null;
     }
 
     private static Object resolveRoot(Object riding)
@@ -215,6 +278,7 @@ public class ClientVehicleSeamTransform
         int retries = 10;
         int holdTicks = 3;
         boolean playerRotated;
+        Float pilotYaw;
 
         Pending(float targetYaw, float yawDelta, int aircraftId, double[] state)
         {

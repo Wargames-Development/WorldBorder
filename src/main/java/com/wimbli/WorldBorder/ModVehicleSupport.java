@@ -95,7 +95,7 @@ public final class ModVehicleSupport
 		return null;
 	}
 
-	private static Field findField(Class<?> type, String name)
+	static Field findField(Class<?> type, String name)
 	{
 		Class<?> current = type;
 		while (current != null)
@@ -210,7 +210,7 @@ public final class ModVehicleSupport
 		 * WorldServer method; enumerating those methods can resolve unrelated optional
 		 * classes and was the source of the NoClassDefFoundError seen in 1.0.3.
 		 */
-		public boolean refreshChunkRegistration()
+		public boolean refreshChunkRegistration(boolean crossing)
 		{
 			lastChunkRefreshDetail = "not attempted";
 			if (!isMCHeliVehicle())
@@ -241,18 +241,29 @@ public final class ModVehicleSupport
 						entities.add(part);
 				}
 
+				// The mod also moves mounted players with setPosition. Include the pilot
+				// and direct seat passengers without walking unrelated riding chains.
+				Field passenger = VehicleTrackerSync.field(root.getClass(), "riddenByEntity", "field_70153_n");
+				Field mount = VehicleTrackerSync.field(root.getClass(), "ridingEntity", "field_70154_o");
+				for (Object part : entities.toArray())
+				{
+					Object rider = passenger.get(part);
+					if (rider != null && mount.get(rider) == part)
+						entities.add(rider);
+				}
+
 				int refreshed = 0;
 				String firstFailure = null;
 				for (Object entity : entities)
 				{
-					String failure = refreshEntityChunk(entity);
+					String failure = refreshEntityChunk(entity, crossing);
 					if (failure == null)
 						refreshed++;
 					else if (firstFailure == null)
 						firstFailure = failure;
 				}
 
-				lastChunkRefreshDetail = "refreshed " + refreshed + "/" + entities.size() + " root/seat/hitbox chunk registrations";
+				lastChunkRefreshDetail = "refreshed " + refreshed + "/" + entities.size() + " vehicle parts and riders";
 				if (firstFailure != null)
 					lastChunkRefreshDetail += "; first failure: " + firstFailure;
 				return refreshed > 0 && firstFailure == null;
@@ -282,7 +293,7 @@ public final class ModVehicleSupport
 			}
 		}
 
-		private static String refreshEntityChunk(Object entity)
+		private static String refreshEntityChunk(Object entity, boolean crossing)
 		{
 			if (entity == null)
 				return "null entity";
@@ -304,6 +315,8 @@ public final class ModVehicleSupport
 
 				// false is intentional: run chunk membership correction without a second onUpdate.
 				update.invoke(world, new Object[] {entity, Boolean.FALSE});
+				if (crossing)
+					VehicleTrackerSync.afterMove(world, entity);
 				return null;
 			}
 			catch (Throwable ex)
@@ -390,7 +403,7 @@ public final class ModVehicleSupport
 				if (values.length < 8)
 					return null;
 				return new VehicleSnapshot(new Location(world, values[0], values[1], values[2], (float)values[3], (float)values[4]), new Vector(values[5], values[6], values[7]),
-					isAirVehicle() && values.length >= 9 ? (int)values[8] : -1);
+					isMCHeliVehicle() && values.length >= 9 ? (int)values[8] : -1);
 			}
 			catch (Throwable ignored)
 			{
